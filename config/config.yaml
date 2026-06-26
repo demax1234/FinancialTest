@@ -1,0 +1,148 @@
+agent:
+  name: "IBKR Portfolio Monitor"
+  version: "1.0.0"
+  # Scan modes: "daily" (light), "weekly" (deep), "manual" (full)
+  default_mode: "daily"
+
+llm:
+  # Use Haiku for efficiency: ~$0.25/1M input tokens
+  model: "claude-haiku-4-5-20251001"
+  max_tokens: 1500
+  temperature: 0.2
+  # Token budget per run (signals filtered to stay under this)
+  max_input_tokens: 3000
+
+portfolio:
+  base_currency: "USD"
+  risk_tolerance: "moderate"        # conservative | moderate | aggressive
+  rebalance_threshold: 0.05         # 5% drift triggers rebalancing suggestion
+  max_single_trade_pct: 0.10        # Max 10% of portfolio in a single trade
+  min_confidence: 6                 # Min confidence score (1-10) to create IBKR instruction
+  always_use_limit_orders: true
+
+sources:
+  reddit:
+    enabled: true
+    max_posts_per_sub: 8
+    min_score: 150                  # Only posts with significant upvotes
+    subreddits:
+      - name: "SecurityAnalysis"    # Highest quality DD
+        weight: 1.5
+      - name: "ValueInvesting"
+        weight: 1.3
+      - name: "investing"
+        weight: 1.0
+      - name: "stocks"
+        weight: 0.9
+      - name: "dividends"
+        weight: 0.8
+      - name: "ETFs"
+        weight: 0.8
+
+  rss_feeds:
+    enabled: true
+    feeds:
+      - name: "Reuters Finance"
+        url: "https://feeds.reuters.com/reuters/businessNews"
+        weight: 1.2
+      - name: "MarketWatch"
+        url: "https://feeds.marketwatch.com/marketwatch/topstories"
+        weight: 1.1
+      - name: "Yahoo Finance"
+        url: "https://finance.yahoo.com/rss/"
+        weight: 1.0
+      - name: "Seeking Alpha"
+        url: "https://seekingalpha.com/feed.xml"
+        weight: 1.0
+      - name: "Motley Fool"
+        url: "https://www.fool.com/feeds/index.aspx"
+        weight: 0.9
+      - name: "Barrons"
+        url: "https://www.barrons.com/feed/rss/rss.xml"
+        weight: 1.1
+
+  institutional_investors:
+    enabled: true
+    # Famous investors tracked via SEC EDGAR 13F filings
+    track_investors:
+      - name: "Warren Buffett (Berkshire Hathaway)"
+        cik: "0001067983"
+        strategy: "value"
+      - name: "Bill Ackman (Pershing Square)"
+        cik: "0001336528"
+        strategy: "activist_value"
+      - name: "David Einhorn (Greenlight Capital)"
+        cik: "0001079114"
+        strategy: "value_short"
+      - name: "Seth Klarman (Baupost Group)"
+        cik: "0001061219"
+        strategy: "deep_value"
+      - name: "Michael Burry (Scion Asset Mgmt)"
+        cik: "0001649339"
+        strategy: "contrarian"
+      - name: "Dan Loeb (Third Point)"
+        cik: "0001040273"
+        strategy: "activist"
+
+  ark_invest:
+    enabled: true
+    # ARK daily trade transparency report
+    url: "https://ark-funds.com/wp-content/uploads/funds-etf-csv/ARK_INNOVATION_ETF_ARKK_HOLDINGS.csv"
+    fund: "ARKK"
+
+strategies:
+  # Active strategy: all_weather | buffett | momentum | growth | balanced
+  active: "balanced"
+
+  # Ray Dalio All Weather - works in any economic environment
+  all_weather:
+    name: "All Weather Portfolio (Ray Dalio)"
+    allocations:
+      us_stocks: 0.30         # VTI, SPY, IVV
+      long_term_bonds: 0.40   # TLT, EDV, VGLT
+      intermediate_bonds: 0.15 # IEF, VGIT
+      gold: 0.075              # GLD, IAU
+      commodities: 0.075       # DJP, PDBC, GSG
+    etf_map:
+      us_stocks: ["VTI", "SPY"]
+      long_term_bonds: ["TLT", "EDV"]
+      intermediate_bonds: ["IEF", "VGIT"]
+      gold: ["GLD", "IAU"]
+      commodities: ["PDBC", "GSG"]
+
+  # Warren Buffett value investing criteria
+  buffett:
+    name: "Value Investing (Buffett-style)"
+    criteria:
+      max_pe: 20
+      min_roe: 0.15
+      min_market_cap_billions: 10
+    preferred_sectors:
+      - "Consumer Staples"
+      - "Financial Services"
+      - "Technology"
+      - "Healthcare"
+    watch_list: ["AAPL", "BAC", "KO", "CVX", "OXY", "BRK.B", "MCO", "V"]
+
+  # Momentum: follow what's working
+  momentum:
+    name: "Momentum Strategy"
+    lookback_days: 90
+    top_n: 8
+    min_trend_strength: 0.15  # 15% return in lookback period
+
+  # Balanced: mix of growth, value, income
+  balanced:
+    name: "Balanced Multi-Factor"
+    target_allocations:
+      growth_etfs: 0.35
+      value_etfs: 0.25
+      bonds: 0.20
+      international: 0.10
+      alternatives: 0.10
+
+notifications:
+  save_reports: true
+  report_dir: "./reports"
+  pending_orders_dir: "./data"
+  verbose: true

@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+data/state.json
+data/pending_orders_*.json
+reports/report_*.md
+.venv/
+*.egg-info/
+dist/
+build/
