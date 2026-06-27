@@ -3,12 +3,15 @@
 IBKR Portfolio Monitor Agent - CLI entry point.
 
 Usage:
-  python run_agent.py                          # daily light scan
-  python run_agent.py --mode weekly            # deep weekly analysis
-  python run_agent.py --mode manual            # full analysis now
-  python run_agent.py --dry-run                # analyze only, no IBKR instructions
-  python run_agent.py --submit-pending         # submit pending orders via IBKR MCP
-  python run_agent.py --status                 # show agent status and token costs
+  python run_agent.py                              # daily light scan (single account)
+  python run_agent.py run --mode weekly            # deep weekly analysis
+  python run_agent.py run --mode manual            # full analysis now
+  python run_agent.py run --account main           # target account by alias or ID
+  python run_agent.py run --all-accounts           # run all configured accounts
+  python run_agent.py run --dry-run                # analyze only, no IBKR instructions
+  python run_agent.py submit-pending               # submit pending orders via IBKR MCP
+  python run_agent.py status                       # show agent status and token costs
+  python run_agent.py status --account retirement  # per-account status
 
 Environment:
   ANTHROPIC_API_KEY   Required. Your Anthropic API key.
@@ -24,13 +27,37 @@ from pathlib import Path
 # Ensure we can import from project root
 sys.path.insert(0, str(Path(__file__).parent))
 
-from agent.main import PortfolioMonitorAgent
+from agent.main import PortfolioMonitorAgent, _load_config, _resolve_account_profile
 from agent.state_manager import StateManager
 
 
 def cmd_run(args):
-    """Run the agent in the specified mode."""
-    agent = PortfolioMonitorAgent(args.config)
+    """Run the agent in the specified mode, optionally for a single or all accounts."""
+    if getattr(args, "all_accounts", False):
+        results = PortfolioMonitorAgent.run_all_accounts(
+            config_path=args.config,
+            mode=args.mode,
+            dry_run=args.dry_run,
+            verbose=not args.quiet,
+        )
+        if args.json:
+            print(json.dumps(results, indent=2, default=str))
+        had_errors = any(r.get("errors") for r in results)
+        if had_errors:
+            sys.exit(1)
+        return results
+
+    # Single-account run
+    account_ref = getattr(args, "account", None)
+    account_profile = None
+    if account_ref:
+        config = _load_config(args.config)
+        account_profile = _resolve_account_profile(config, account_ref)
+        if account_profile is None:
+            print(f"Account '{account_ref}' not found in config accounts.profiles.")
+            sys.exit(1)
+
+    agent = PortfolioMonitorAgent(args.config, account_profile=account_profile)
     result = agent.run(
         mode=args.mode,
         dry_run=args.dry_run,
@@ -51,7 +78,20 @@ def cmd_run(args):
 
 def cmd_status(args):
     """Show agent status, last run, and cumulative token/cost stats."""
-    state = StateManager()
+    account_ref = getattr(args, "account", None)
+    account_id = None
+    account_label = "global"
+    if account_ref:
+        config = _load_config(args.config)
+        profile = _resolve_account_profile(config, account_ref)
+        if profile:
+            account_id = profile.get("id") or None
+            account_label = profile.get("alias", account_id or "?")
+        else:
+            print(f"Account '{account_ref}' not found in config accounts.profiles.")
+            sys.exit(1)
+
+    state = StateManager(account_id=account_id)
     last_run = state.get("last_run") or "Never"
     run_count = state.get("run_count", 0)
     usage = state.get("token_usage", {})
@@ -61,7 +101,7 @@ def cmd_status(args):
 
     print(f"""
 ╔══════════════════════════════════════════════════════════════╗
-║           IBKR Portfolio Monitor — Status                    ║
+║           IBKR Portfolio Monitor — Status [{account_label}]
 ╠══════════════════════════════════════════════════════════════╣
   Last run    : {last_run}
   Total runs  : {run_count}
@@ -153,9 +193,22 @@ def main():
         help="Scan depth (daily=light, weekly=deep, manual=full)"
     )
     run_p.add_argument("--dry-run", action="store_true", help="Analyze only, no IBKR instructions")
+    acct_group = run_p.add_mutually_exclusive_group()
+    acct_group.add_argument(
+        "--account", metavar="ALIAS_OR_ID",
+        help="Run for a single account (alias or IBKR account ID)"
+    )
+    acct_group.add_argument(
+        "--all-accounts", action="store_true", dest="all_accounts",
+        help="Run for all enabled accounts defined in config"
+    )
 
     # status
-    subparsers.add_parser("status", help="Show agent status and token usage")
+    status_p = subparsers.add_parser("status", help="Show agent status and token usage")
+    status_p.add_argument(
+        "--account", metavar="ALIAS_OR_ID",
+        help="Show status for a specific account"
+    )
 
     # submit-pending
     subparsers.add_parser("submit-pending", help="Show/submit pending order instructions")

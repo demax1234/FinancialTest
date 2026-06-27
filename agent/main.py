@@ -26,6 +26,20 @@ def _load_config(config_path: str = "config/config.yaml") -> dict:
         return yaml.safe_load(f)
 
 
+def _resolve_account_profile(config: dict, account_ref: Optional[str]) -> Optional[dict]:
+    """
+    Return the account profile matching account_ref (alias or ID).
+    Returns None when no accounts section or ref is None (single-account mode).
+    """
+    profiles = config.get("accounts", {}).get("profiles", [])
+    if not profiles or not account_ref:
+        return None
+    for p in profiles:
+        if p.get("id") == account_ref or p.get("alias") == account_ref:
+            return p
+    return None
+
+
 class PortfolioMonitorAgent:
     """
     Token-efficient portfolio monitoring agent.
@@ -36,11 +50,34 @@ class PortfolioMonitorAgent:
     - weekly: Deep analysis. All sources + 13F + ARK + rebalance check.
               Typical: ~2500 input tokens, ~900 output tokens.
     - manual: Full analysis on demand.
+
+    Multi-account:
+    - Pass account_profile dict to target a specific IBKR account.
+      Profile keys: id, alias, strategy, risk_tolerance, base_currency, enabled.
     """
 
-    def __init__(self, config_path: str = "config/config.yaml"):
+    def __init__(
+        self,
+        config_path: str = "config/config.yaml",
+        account_profile: Optional[dict] = None,
+    ):
         self.config = _load_config(config_path)
-        self.state = StateManager()
+
+        # Apply account-specific overrides
+        if account_profile:
+            self.account_id = account_profile.get("id") or None
+            self.account_alias = account_profile.get("alias", self.account_id or "default")
+            if account_profile.get("strategy"):
+                self.config.setdefault("strategies", {})["active"] = account_profile["strategy"]
+            if account_profile.get("risk_tolerance"):
+                self.config.setdefault("portfolio", {})["risk_tolerance"] = account_profile["risk_tolerance"]
+            if account_profile.get("base_currency"):
+                self.config.setdefault("portfolio", {})["base_currency"] = account_profile["base_currency"]
+        else:
+            self.account_id = None
+            self.account_alias = "default"
+
+        self.state = StateManager(account_id=self.account_id)
         self.state.cleanup_old_entries(max_age_days=7)
 
         api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -82,14 +119,17 @@ class PortfolioMonitorAgent:
         now = datetime.now()
         _p = self._print if verbose else lambda *a, **kw: None
 
+        acct_label = f"Account: {self.account_alias}  |  " if self.account_alias != "default" else ""
         _p(f"\n{'='*65}")
         _p(f"  IBKR Portfolio Monitor Agent  |  {now.strftime('%Y-%m-%d %H:%M')}")
-        _p(f"  Mode: {mode.upper()}  |  Strategy: {self.config.get('strategies',{}).get('active','?').upper()}")
+        _p(f"  {acct_label}Mode: {mode.upper()}  |  Strategy: {self.config.get('strategies',{}).get('active','?').upper()}")
         _p(f"{'='*65}")
 
         result: Dict[str, Any] = {
             "run_at": now.isoformat(),
             "mode": mode,
+            "account_id": self.account_id,
+            "account_alias": self.account_alias,
             "signals_found": 0,
             "recommendations": [],
             "instructions": [],
@@ -105,10 +145,11 @@ class PortfolioMonitorAgent:
                 portfolio = portfolio_data
                 _p(f"  Source: MCP data (${portfolio.get('total_value',0):,.0f} NAV)")
             else:
-                portfolio = self.portfolio.get_portfolio_from_api()
+                portfolio = self.portfolio.get_portfolio_from_api(self.account_id)
                 nav = portfolio.get("total_value", 0)
                 src = portfolio.get("source", "?")
-                _p(f"  Source: {src} (${nav:,.0f} NAV, {len(portfolio.get('positions',[]))} positions)")
+                acct_info = f" | account: {self.account_alias}" if self.account_alias != "default" else ""
+                _p(f"  Source: {src}{acct_info} (${nav:,.0f} NAV, {len(portfolio.get('positions',[]))} positions)")
 
             portfolio_summary = self.portfolio.format_summary(portfolio)
 
@@ -243,6 +284,72 @@ class PortfolioMonitorAgent:
         _p(f"{'='*65}\n")
 
         return result
+
+    # ─── Multi-account orchestration ─────────────────────────────────────────
+
+    @classmethod
+    def run_all_accounts(
+        cls,
+        config_path: str = "config/config.yaml",
+        mode: str = "daily",
+        dry_run: bool = False,
+        verbose: bool = True,
+    ) -> List[dict]:
+        """
+        Run the agent for every enabled account profile defined in config.
+
+        Returns:
+            List of per-account result dicts (same structure as run() output).
+        """
+        config = _load_config(config_path)
+        profiles = [
+            p for p in config.get("accounts", {}).get("profiles", [])
+            if p.get("enabled", True) and p.get("id")
+        ]
+
+        if not profiles:
+            if verbose:
+                print(
+                    "[multi-account] No enabled account profiles with IDs found in config.\n"
+                    "  Add account IDs under accounts.profiles in config/config.yaml."
+                )
+            return []
+
+        if verbose:
+            print(f"\n[multi-account] Running {len(profiles)} account(s): "
+                  f"{', '.join(p.get('alias', p['id']) for p in profiles)}")
+
+        results = []
+        for profile in profiles:
+            alias = profile.get("alias", profile["id"])
+            if verbose:
+                print(f"\n{'#'*65}")
+                print(f"  Starting account: {alias} ({profile['id']})")
+                print(f"{'#'*65}")
+            try:
+                agent = cls(config_path=config_path, account_profile=profile)
+                result = agent.run(mode=mode, dry_run=dry_run, verbose=verbose)
+            except Exception as exc:
+                result = {
+                    "account_id": profile.get("id"),
+                    "account_alias": alias,
+                    "mode": mode,
+                    "errors": [f"{type(exc).__name__}: {exc}"],
+                    "recommendations": [],
+                    "instructions": [],
+                }
+                if verbose:
+                    print(f"  [ERROR] {alias}: {exc}")
+            results.append(result)
+
+        if verbose:
+            print(f"\n{'='*65}")
+            print(f"  All-accounts run complete: {len(results)} account(s) processed")
+            ok = sum(1 for r in results if not r.get("errors"))
+            print(f"  Success: {ok} | Errors: {len(results) - ok}")
+            print(f"{'='*65}\n")
+
+        return results
 
     # ─── MCP mode: submit pending instructions ────────────────────────────────
 

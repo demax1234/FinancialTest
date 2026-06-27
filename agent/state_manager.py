@@ -4,14 +4,18 @@ import json
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 class StateManager:
     """Manages agent state on disk to avoid reprocessing already-seen content."""
 
-    def __init__(self, state_path: str = "data/state.json"):
+    def __init__(self, state_path: str = "data/state.json", account_id: Optional[str] = None):
+        if account_id:
+            p = Path(state_path)
+            state_path = str(p.parent / f"state_{account_id}.json")
         self.state_path = state_path
+        self.account_id = account_id
         self.state = self._load()
 
     def _load(self) -> dict:

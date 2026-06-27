@@ -125,38 +125,94 @@ class PortfolioAnalyzer:
 
     # ─── Direct IBKR Client Portal API ──────────────────────────────────────
 
-    def get_portfolio_from_api(self) -> dict:
+    def get_accounts_from_api(self) -> List[str]:
+        """Return list of account IDs available in the connected IBKR gateway."""
+        try:
+            resp = self.session.get(f"{self.IBKR_API}/portfolio/accounts", timeout=10)
+            resp.raise_for_status()
+            accounts = resp.json()
+            return [a.get("id") or a.get("accountId", "") for a in accounts if a]
+        except Exception:
+            return []
+
+    def get_portfolio_from_api(self, account_id: Optional[str] = None) -> dict:
         """
         Connect to IBKR Client Portal API (must be running on localhost:5000).
-        Used when running as a standalone script outside Claude Code.
+        account_id selects a specific account; omit to use the gateway default.
         """
         try:
-            # Authenticate first (tickle to keep session alive)
             self.session.post(f"{self.IBKR_API}/tickle", timeout=5)
 
-            positions = self._api_get_positions()
-            balances = self._api_get_balances()
+            positions = self._api_get_positions(account_id)
+            balances = self._api_get_balances(account_id)
             total = balances.get("net_liquidation", 0)
 
             return {
+                "account_id": account_id,
                 "positions": positions,
                 "balances": balances,
                 "total_value": total,
-                "currency": "USD",
+                "currency": self.config.get("portfolio", {}).get("base_currency", "USD"),
                 "source": "api",
             }
         except requests.exceptions.ConnectionError:
             print("  [Portfolio] IBKR Client Portal not reachable at localhost:5000")
             print("  [Portfolio] Start IBKR Client Portal and ensure it's running.")
-            return {"positions": [], "balances": {}, "total_value": 0, "source": "unavailable"}
+            return {
+                "account_id": account_id,
+                "positions": [],
+                "balances": {},
+                "total_value": 0,
+                "source": "unavailable",
+            }
 
-    def _api_get_positions(self) -> List[dict]:
-        resp = self.session.get(f"{self.IBKR_API}/portfolio/positions/0", timeout=10)
+    def get_all_portfolios(self, account_profiles: List[dict]) -> List[dict]:
+        """
+        Fetch portfolio data for every enabled account profile.
+        Returns a list of portfolio dicts, each augmented with 'alias' and 'profile'.
+        """
+        try:
+            self.session.post(f"{self.IBKR_API}/tickle", timeout=5)
+        except Exception:
+            pass
+
+        results = []
+        for profile in account_profiles:
+            if not profile.get("enabled", True):
+                continue
+            account_id = profile.get("id") or None
+            alias = profile.get("alias", account_id or "unknown")
+            try:
+                portfolio = self.get_portfolio_from_api(account_id)
+            except Exception as exc:
+                portfolio = {
+                    "account_id": account_id,
+                    "positions": [],
+                    "balances": {},
+                    "total_value": 0,
+                    "source": "error",
+                    "error": str(exc),
+                }
+            portfolio["alias"] = alias
+            portfolio["profile"] = profile
+            results.append(portfolio)
+        return results
+
+    def _api_get_positions(self, account_id: Optional[str] = None) -> List[dict]:
+        if account_id:
+            url = f"{self.IBKR_API}/portfolio/{account_id}/positions/0"
+        else:
+            url = f"{self.IBKR_API}/portfolio/positions/0"
+        resp = self.session.get(url, timeout=10)
         resp.raise_for_status()
         return self._parse_mcp_positions(resp.json())
 
-    def _api_get_balances(self) -> dict:
-        resp = self.session.get(f"{self.IBKR_API}/portfolio/summary", timeout=10)
+    def _api_get_balances(self, account_id: Optional[str] = None) -> dict:
+        if account_id:
+            url = f"{self.IBKR_API}/portfolio/{account_id}/summary"
+        else:
+            url = f"{self.IBKR_API}/portfolio/summary"
+        resp = self.session.get(url, timeout=10)
         resp.raise_for_status()
         return self._parse_mcp_balances(resp.json())
 
@@ -190,15 +246,17 @@ class PortfolioAnalyzer:
 
     def format_summary(self, portfolio: dict) -> str:
         """Compact portfolio summary for LLM consumption (minimal tokens)."""
-        if not portfolio or portfolio.get("source") == "unavailable":
+        if not portfolio or portfolio.get("source") in ("unavailable", "error"):
             return "Portfolio: unavailable (IBKR not connected)"
 
         balances = portfolio.get("balances", {})
         positions = portfolio.get("positions", [])
         total = portfolio.get("total_value", 0)
+        alias = portfolio.get("alias")
+        header = f"Account: {alias} | " if alias else ""
 
         lines = [
-            f"Total NAV: ${total:,.0f} {portfolio.get('currency','USD')}",
+            f"{header}Total NAV: ${total:,.0f} {portfolio.get('currency','USD')}",
             f"Cash: ${balances.get('cash', 0):,.0f}",
             f"Buying Power: ${balances.get('buying_power', 0):,.0f}",
             f"Positions ({len(positions)}):",
@@ -212,4 +270,28 @@ class PortfolioAnalyzer:
             pnl_str = f"+${pnl:,.0f}" if pnl >= 0 else f"-${abs(pnl):,.0f}"
             lines.append(f"  {sym}: ${mv:,.0f} ({pct:.1f}%) | P&L {pnl_str}")
 
+        return "\n".join(lines)
+
+    def format_consolidated_summary(self, portfolios: List[dict]) -> str:
+        """One-line summary per account plus aggregate totals across all accounts."""
+        if not portfolios:
+            return "No accounts available."
+
+        total_nav = sum(p.get("total_value", 0) for p in portfolios)
+        lines = [f"=== Consolidated ({len(portfolios)} accounts | Total NAV: ${total_nav:,.0f}) ==="]
+
+        for p in portfolios:
+            alias = p.get("alias") or p.get("account_id", "?")
+            nav = p.get("total_value", 0)
+            cash = p.get("balances", {}).get("cash", 0)
+            n_pos = len(p.get("positions", []))
+            status = p.get("source", "?")
+            pct = (nav / total_nav * 100) if total_nav > 0 else 0
+            if status in ("unavailable", "error"):
+                lines.append(f"  [{alias}] ERROR: {p.get('error', 'unavailable')}")
+            else:
+                lines.append(
+                    f"  [{alias}] NAV: ${nav:,.0f} ({pct:.1f}%) | "
+                    f"Cash: ${cash:,.0f} | Positions: {n_pos}"
+                )
         return "\n".join(lines)

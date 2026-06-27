@@ -1,8 +1,30 @@
 agent:
   name: "IBKR Portfolio Monitor"
-  version: "1.0.0"
+  version: "1.1.0"
   # Scan modes: "daily" (light), "weekly" (deep), "manual" (full)
   default_mode: "daily"
+
+# Multi-account configuration.
+# When profiles list is empty the agent runs in single-account mode
+# (uses IBKR_ACCOUNT_ID env var or the first account returned by the API).
+# When profiles are defined, use --account <id-or-alias> or --all-accounts.
+accounts:
+  default_strategy: "balanced"
+  default_risk_tolerance: "moderate"
+  profiles:
+    - id: ""               # Fill in your IBKR account ID, e.g. U1234567
+      alias: "main"
+      strategy: "balanced"
+      risk_tolerance: "moderate"
+      base_currency: "USD"
+      enabled: true
+    # Example second account:
+    # - id: ""
+    #   alias: "retirement"
+    #   strategy: "all_weather"
+    #   risk_tolerance: "conservative"
+    #   base_currency: "USD"
+    #   enabled: true
 
 llm:
   # Use Haiku for efficiency: ~$0.25/1M input tokens
