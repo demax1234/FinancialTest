@@ -1,0 +1,5 @@
+# Segreti locali: NON committare mai il file .env
+.env
+
+# Dati Qdrant se montati in locale
+qdrant_storage/

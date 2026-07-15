@@ -1,0 +1,56 @@
+# Stack: Qdrant + MCP server, raggiungibile da Claude (Android) via Tailscale.
+#
+# - qdrant:      il database vettoriale (REST 6333, gRPC 6334)
+# - mcp-qdrant:  server MCP (transport SSE) che fa da ponte tra Claude e Qdrant
+#
+# Di default le porte sono legate a 127.0.0.1: NON sono esposte in LAN o su
+# Internet. L'accesso dal telefono avviene tramite `tailscale serve` (vedi README).
+# Il telefono parla solo con mcp-qdrant; Qdrant resta interno alla rete Docker.
+
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Imposta QDRANT_API_KEY nel file .env}
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    ports:
+      # Solo localhost: utile per debug/dashboard dal server stesso.
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  mcp-qdrant:
+    image: python:3.11-slim
+    container_name: mcp-qdrant
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    environment:
+      QDRANT_URL: "http://qdrant:6333"
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?Imposta QDRANT_API_KEY nel file .env}
+      COLLECTION_NAME: ${COLLECTION_NAME:-claude-memory}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      # Il server SSE ascolta su 0.0.0.0:8000 DENTRO il container.
+      FASTMCP_HOST: "0.0.0.0"
+      FASTMCP_PORT: "8000"
+    command: >
+      sh -c "pip install --no-cache-dir 'mcp-server-qdrant' &&
+             mcp-server-qdrant --transport sse"
+    volumes:
+      # Cache dei modelli di embedding (fastembed) per non riscaricarli a ogni avvio.
+      - fastembed_cache:/root/.cache
+    ports:
+      # Solo localhost: verrà pubblicato sulla tailnet con `tailscale serve`.
+      - "127.0.0.1:8000:8000"
+
+volumes:
+  qdrant_storage:
+  fastembed_cache:

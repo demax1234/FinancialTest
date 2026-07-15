@@ -1,0 +1,9 @@
+{
+  "//": "Esempio di configurazione MCP per Claude Code. Il valore host va sostituito con il MagicDNS name del tuo server nella tailnet (vedi README). In alternativa usa: claude mcp add --transport sse qdrant https://SERVER.tuo-tailnet.ts.net/sse",
+  "mcpServers": {
+    "qdrant": {
+      "type": "sse",
+      "url": "https://SERVER.tuo-tailnet.ts.net/sse"
+    }
+  }
+}
